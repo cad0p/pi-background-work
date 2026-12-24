@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 <!-- Add your curated release notes here. -->
 <!-- USER-EDITABLE SECTION END -->
 
+### 🚀 Features
+
+- *(policy)* MaxBackgroundWait from the model's prompt-cache lifetime (closes #16)
+
 ### 🐛 Bug Fixes
 
 - *(package)* Ship CHANGELOG.md so Pi shows Extension Updates (closes #13)
