@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { crashRecoveryDecision, readBackgroundWorkPolicy } from "../src/policy";
+import { backgroundWaitForLifetime, crashRecoveryDecision, promptCacheLifetime, readBackgroundWorkPolicy } from "../src/policy";
 
 let root: string;
 let cwd: string;
@@ -107,53 +107,44 @@ describe("readBackgroundWorkPolicy", () => {
 		writeUser(JSON.stringify({ maxBackgroundWait: 12 }));
 		expect(readBackgroundWorkPolicy({ cwd, agentDir }).policy.maxBackgroundWait).toBe(12);
 	});
+});
 
-	it("lets a model's entry beat the base value, and leaves other models and calls without a model alone", () => {
-		writeUser(JSON.stringify({ maxBackgroundWait: 20, modelOverrides: { "openai/gpt-6-luna": { maxBackgroundWait: 28 } } }));
-		const wait = (model?: string) => readBackgroundWorkPolicy({ cwd, agentDir, model }).policy.maxBackgroundWait;
-		expect(wait("openai/gpt-6-luna")).toBe(28);
-		expect(wait("openai/other")).toBe(20);
-		expect(wait()).toBe(20);
+describe("prompt-cache lifetime", () => {
+	const opus = { promptCache: { short: 300, long: 3600 } };
+
+	it("reads the lifetime from pi's model data, in minutes, for the retention tier in use", () => {
+		vi.stubEnv("PI_CACHE_RETENTION", "");
+		expect(promptCacheLifetime(opus)).toBe(5);
+		expect(promptCacheLifetime({})).toBeUndefined();
+		expect(promptCacheLifetime(undefined)).toBeUndefined();
+		expect(promptCacheLifetime({ promptCache: { short: 0 } })).toBeUndefined();
+		vi.stubEnv("PI_CACHE_RETENTION", "long");
+		expect(promptCacheLifetime(opus)).toBe(60);
+		expect(promptCacheLifetime({ promptCache: { short: 300 } })).toBeUndefined();
 	});
 
-	it("merges model entries per model, project over user, and a user entry beats the project's base", () => {
-		writeUser(JSON.stringify({ modelOverrides: { "a/x": { maxBackgroundWait: 3 }, "a/y": { maxBackgroundWait: 4 } } }));
-		writeProject(JSON.stringify({ maxBackgroundWait: 50, modelOverrides: { "a/x": { maxBackgroundWait: 6 } } }));
-		const wait = (model: string) => readBackgroundWorkPolicy({ cwd, agentDir, model }).policy.maxBackgroundWait;
-		expect(wait("a/x")).toBe(6);
-		expect(wait("a/y")).toBe(4);
-		expect(wait("a/z")).toBe(50);
+	it("multiplies the lifetime by the refreshes pi sends while idle", () => {
+		expect(backgroundWaitForLifetime(5)).toBe(30);
+		expect(backgroundWaitForLifetime(10)).toBe(30);
+		expect(backgroundWaitForLifetime(30)).toBe(30);
 	});
 
-	it("gives an alias provider the base provider's entry unless it has its own", () => {
-		writeUser(
-			JSON.stringify({ modelOverrides: { "anthropic/m": { maxBackgroundWait: 9 }, "anthropic-3/m": { maxBackgroundWait: 11 } } }),
-		);
-		const aliasProviders = new Map([
-			["anthropic-2", "anthropic"],
-			["anthropic-3", "anthropic"],
-		]);
-		const wait = (model: string) => readBackgroundWorkPolicy({ cwd, agentDir, model, aliasProviders }).policy.maxBackgroundWait;
-		expect(wait("anthropic-2/m")).toBe(9);
-		expect(wait("anthropic-3/m")).toBe(11);
-		expect(readBackgroundWorkPolicy({ cwd, agentDir, model: "anthropic-2/m" }).policy.maxBackgroundWait).toBe(30);
+	it("ends before the cache does when pi sends no idle refresh", () => {
+		expect(backgroundWaitForLifetime(60)).toBe(54);
+		expect(backgroundWaitForLifetime(5, "off")).toBe(4.5);
+		expect(backgroundWaitForLifetime(5, "streaming")).toBe(4.5);
 	});
 
-	it("reports unusable model entries and falls back to the next file or the base value", () => {
-		writeUser(JSON.stringify({ maxBackgroundWait: 8, modelOverrides: { "a/x": { maxBackgroundWait: 5 }, "a/y": 7, "a/z": {} } }));
-		writeProject(JSON.stringify({ modelOverrides: { "a/x": { maxBackgroundWait: 0 } } }));
-		const x = readBackgroundWorkPolicy({ cwd, agentDir, model: "a/x" });
-		expect(x.policy.maxBackgroundWait).toBe(5);
-		expect(x.warnings).toEqual([
-			expect.stringMatching(/^Ignoring modelOverrides\["a\/x"\]\.maxBackgroundWait in .*project.*: must be a finite number greater than 0\.$/),
-			expect.stringMatching(/^Ignoring modelOverrides\["a\/y"\] in .*agent.*: must be an object\.$/),
-		]);
-		expect(readBackgroundWorkPolicy({ cwd, agentDir, model: "a/y" }).policy.maxBackgroundWait).toBe(8);
-		writeUser(JSON.stringify({ modelOverrides: [] }));
-		expect(readBackgroundWorkPolicy({ cwd, agentDir, model: "a/z" })).toMatchObject({
-			policy: { maxBackgroundWait: 30 },
-			warnings: [expect.any(String), expect.stringMatching(/modelOverrides in .*keyed by "provider\/modelId"/)],
-		});
+	it("calculates maxBackgroundWait for a model with a lifetime and keeps the file's value for the others", () => {
+		vi.stubEnv("PI_CACHE_RETENTION", "");
+		writeUser(JSON.stringify({ maxBackgroundWait: 12 }));
+		const wait = (model?: { promptCache?: { short?: number } }) => readBackgroundWorkPolicy({ cwd, agentDir, model }).policy.maxBackgroundWait;
+		expect(wait(opus)).toBe(30);
+		expect(wait({})).toBe(12);
+		expect(wait()).toBe(12);
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ cacheWarming: "off" }));
+		expect(wait(opus)).toBe(4.5);
+		expect(wait()).toBe(12);
 	});
 });
 

@@ -105,25 +105,32 @@ Key items by `sessionKey(sm)`, which returns the session uuid. Upstream consumer
 
 ## Policy
 
-`readBackgroundWorkPolicy({ cwd, agentDir?, model?, aliasProviders? })` returns `{ policy, warnings }`. Each file is a JSON object:
+`readBackgroundWorkPolicy({ cwd, agentDir?, model? })` returns `{ policy, warnings }`. Each file is a JSON object:
 
 ```json
-{
-  "maxBackgroundWait": 30,
-  "maxCrashRecoveries": 1,
-  "modelOverrides": {
-    "openai/gpt-6-luna": { "maxBackgroundWait": 28 }
-  }
-}
+{ "maxBackgroundWait": 30, "maxCrashRecoveries": 1 }
 ```
 
-- `maxBackgroundWait`: minutes, a finite number greater than 0. Default `30`.
+- `maxBackgroundWait`: minutes, a finite number greater than 0. Default `30`. It applies when the caller passes no `model`, or a model without a known prompt-cache lifetime. For the others it is calculated, see below.
 - `maxCrashRecoveries`: an integer 0 or greater. Default `1`.
-- `modelOverrides`: `maxBackgroundWait` per model, keyed by `provider/modelId`, for callers that pass `model`. Providers keep a prompt cache for different times, and an idle rewind (pi-tree-navigator) must run while the cache is still there. A matching entry beats the base value. `aliasProviders` maps an alias provider to its base (`anthropic-2` to `anthropic`): an alias without its own entry uses the base provider's. A caller that passes no `model` gets the base value.
 
-The example's 28 comes from OpenAI's documented lifetime for GPT-5.6 and later: [at least 30 minutes after the last read](https://developers.openai.com/api/docs/guides/prompt-caching). Anthropic's cache lasts [5 minutes](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) and is kept longer by pi's `cacheWarming: "idle"`, which stops 30 minutes after the last request, so the default fits there.
+Files are read in this order: `<cwd>/.pi/background-work.json` (project), then `<agentDir>/background-work.json`. `agentDir` is `PI_CODING_AGENT_DIR` when set, otherwise `~/.pi/agent`. A `PI_CODING_AGENT_DIR` of `~` or starting with `~/` is expanded to the home directory. Other forms are not expanded: `~\` on Windows and `file://` URLs, which pi's own path normalization handles. Per key, the first valid value wins: project, then user, then default. Invalid JSON or an invalid value is ignored and reported in `warnings`. Nothing throws. Files are read on every call, so edits apply without a restart.
 
-Files are read in this order: `<cwd>/.pi/background-work.json` (project), then `<agentDir>/background-work.json`. `agentDir` is `PI_CODING_AGENT_DIR` when set, otherwise `~/.pi/agent`. A `PI_CODING_AGENT_DIR` of `~` or starting with `~/` is expanded to the home directory. Other forms are not expanded: `~\` on Windows and `file://` URLs, which pi's own path normalization handles. Per key, and per model in `modelOverrides`, the first valid value wins: project, then user, then default. Invalid JSON or an invalid value is ignored and reported in `warnings`. Nothing throws. Files are read on every call, so edits apply without a restart.
+### The wait follows the model's prompt cache
+
+An idle rewind (pi-tree-navigator) must run while the provider still has the prompt cache, and a background wait should end before the cache is gone. So the one setting per model is how long its cache lives, and the wait is calculated from it:
+
+- `promptCacheLifetime(model)`: minutes the provider keeps the cache after the last request that used it, or `undefined`. It is pi's own `model.promptCache` (seconds; pi's `docs/models.md`, "Prompt Cache Lifetimes"). To set or correct it, use `promptCache` in pi's `models.json`, where pi's cache warming reads it too.
+- `backgroundWaitForLifetime(lifetime, cacheWarming?)`: the lifetime times the refreshes pi sends while idle. pi refreshes at 90% of the lifetime and stops 30 minutes after the last real request. When it sends none, the wait ends when a refresh would have been due, so the cache is still there.
+
+| Lifetime | Refreshes while idle | `maxBackgroundWait` |
+| --- | --- | --- |
+| 5 min ([Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)) | 6 | 30 min |
+| 30 min ([OpenAI, GPT-5.6 and later](https://developers.openai.com/api/docs/guides/prompt-caching)) | 1 | 30 min |
+| 60 min | 0 | 54 min |
+| 5 min, `cacheWarming` not `"idle"` | 0 | 4.5 min |
+
+`readBackgroundWorkPolicy({ cwd, model })` does both, with `cacheWarming` from `<agentDir>/settings.json`. It assumes that pi sends every refresh; pi skips one that does not pay for itself.
 
 ## Crash recovery
 

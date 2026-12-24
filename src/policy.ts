@@ -3,7 +3,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 export interface BackgroundWorkPolicy {
-	/** Minutes a `bg_wait` may block before giving up, and the idle time after which an idle rewind may fire. */
+	/**
+	 * Minutes a `bg_wait` may block before giving up, and the idle time after which an idle rewind may fire. Calculated
+	 * for a `model` whose prompt-cache lifetime pi knows (`backgroundWaitForLifetime`), else the file's value.
+	 */
 	maxBackgroundWait: number;
 	/** Crash-recovery wakes per item before the agent must ask the user. */
 	maxCrashRecoveries: number;
@@ -16,13 +19,19 @@ export interface BackgroundWorkPolicyResult {
 	warnings: string[];
 }
 
+/** The part of pi's `Model` that says how long the provider keeps a prompt cache, in seconds per retention tier. */
+export interface PromptCacheModel {
+	promptCache?: { short?: number; long?: number };
+}
+
+/** pi's `cacheWarming` setting. */
+export type CacheWarmingMode = "off" | "streaming" | "idle";
+
 export interface BackgroundWorkPolicyOptions {
 	cwd: string;
 	agentDir?: string;
-	/** `provider/modelId` of the session's model: its `modelOverrides` entry beats the base value. */
-	model?: string;
-	/** Alias provider id to base provider id (pi-fallback-provider's map): an alias uses the base provider's entry when it has none of its own. */
-	aliasProviders?: ReadonlyMap<string, string>;
+	/** The session's model, for example `ctx.model`. */
+	model?: PromptCacheModel;
 }
 
 export interface CrashRecoveryDecision {
@@ -36,7 +45,10 @@ interface PolicyFile {
 }
 
 const POLICY_FILE = "background-work.json";
-const BACKGROUND_WAIT_RULE = "a finite number greater than 0";
+const SETTINGS_FILE = "settings.json";
+
+/** pi-ai's `CACHE_WARMING_MAX_IDLE_AGE_MS`: no idle refresh goes out later than this after the last real request. */
+const IDLE_WARMING_LIMIT_SECONDS = 30 * 60;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -90,58 +102,50 @@ function resolveKey(
 	return resolved ?? DEFAULT_POLICY[key];
 }
 
-/** `<base>/<modelId>` when the provider of `model` is an alias. */
-function aliasBaseModel(model: string, aliasProviders: ReadonlyMap<string, string> | undefined): string | undefined {
-	const slash = model.indexOf("/");
-	const base = slash > 0 ? aliasProviders?.get(model.slice(0, slash)) : undefined;
-	return base === undefined ? undefined : `${base}/${model.slice(slash + 1)}`;
+/** pi-ai's `getCacheWarmingDelayMs`: refresh at 90% of the lifetime, at least ten seconds before its end. */
+function refreshIntervalSeconds(lifetimeSeconds: number): number {
+	return lifetimeSeconds <= 10 ? lifetimeSeconds : Math.min(lifetimeSeconds * 0.9, lifetimeSeconds - 10);
 }
 
 /**
- * `maxBackgroundWait` per `provider/modelId`. The files merge per model (project over user), like pi's
- * `compaction.modelOverrides`; an invalid entry is reported and skipped, so the next file or the base value applies.
+ * Minutes the provider keeps the model's prompt cache after the last request that used it, or undefined when pi knows no
+ * lifetime. It is pi's own `model.promptCache`, which `promptCache` in pi's models.json overrides. As in pi, the
+ * `long` tier counts only with `PI_CACHE_RETENTION=long`.
  */
-function readModelWaits(files: PolicyFile[], warnings: string[]): Map<string, number> {
-	const waits = new Map<string, number>();
-	for (const file of files) {
-		const overrides = file.values.modelOverrides;
-		if (overrides === undefined) continue;
-		if (!isRecord(overrides)) {
-			warnings.push(`Ignoring modelOverrides in ${file.path}: must be an object keyed by "provider/modelId".`);
-			continue;
-		}
-		for (const [model, entry] of Object.entries(overrides)) {
-			if (!isRecord(entry)) {
-				warnings.push(`Ignoring modelOverrides[${JSON.stringify(model)}] in ${file.path}: must be an object.`);
-				continue;
-			}
-			const value = entry.maxBackgroundWait;
-			if (value === undefined) continue;
-			if (!isBackgroundWait(value)) {
-				warnings.push(`Ignoring modelOverrides[${JSON.stringify(model)}].maxBackgroundWait in ${file.path}: must be ${BACKGROUND_WAIT_RULE}.`);
-			} else if (!waits.has(model)) {
-				waits.set(model, value);
-			}
-		}
-	}
-	return waits;
+export function promptCacheLifetime(model: PromptCacheModel | undefined): number | undefined {
+	const seconds = model?.promptCache?.[process.env.PI_CACHE_RETENTION === "long" ? "long" : "short"];
+	return seconds !== undefined && Number.isFinite(seconds) && seconds > 0 ? seconds / 60 : undefined;
+}
+
+/**
+ * `maxBackgroundWait` for a prompt cache that lives `lifetime` minutes: the lifetime times the refreshes pi sends while
+ * idle. Without a refresh (warming is not `idle`, or none falls within pi's 30 minutes) it ends just before the cache
+ * does, when a refresh would have been due.
+ */
+export function backgroundWaitForLifetime(lifetime: number, cacheWarming: CacheWarmingMode = "idle"): number {
+	const interval = refreshIntervalSeconds(lifetime * 60);
+	const refreshes = cacheWarming === "idle" ? Math.floor(IDLE_WARMING_LIMIT_SECONDS / interval) : 0;
+	return refreshes > 0 ? lifetime * refreshes : interval / 60;
+}
+
+/** pi's `cacheWarming`, a user-only setting. pi itself reports a broken settings file. */
+function readCacheWarming(agentDir: string): CacheWarmingMode {
+	const value = readPolicyFile(join(agentDir, SETTINGS_FILE), []).cacheWarming;
+	return value === "off" || value === "streaming" ? value : "idle";
 }
 
 /** Read on every call so edits apply without a restart. Never throws. */
 export function readBackgroundWorkPolicy(options: BackgroundWorkPolicyOptions): BackgroundWorkPolicyResult {
 	const warnings: string[] = [];
-	const files = [join(options.cwd, ".pi", POLICY_FILE), join(options.agentDir ?? agentDirectory(), POLICY_FILE)].map(
+	const agentDir = options.agentDir ?? agentDirectory();
+	const files = [join(options.cwd, ".pi", POLICY_FILE), join(agentDir, POLICY_FILE)].map(
 		(path): PolicyFile => ({ path, values: readPolicyFile(path, warnings) }),
 	);
-	const baseWait = resolveKey("maxBackgroundWait", files, BACKGROUND_WAIT_RULE, isBackgroundWait, warnings);
-	const modelWaits = readModelWaits(files, warnings);
-	const baseModel = options.model === undefined ? undefined : aliasBaseModel(options.model, options.aliasProviders);
-	const modelWait =
-		(options.model === undefined ? undefined : modelWaits.get(options.model)) ??
-		(baseModel === undefined ? undefined : modelWaits.get(baseModel));
+	const baseWait = resolveKey("maxBackgroundWait", files, "a finite number greater than 0", isBackgroundWait, warnings);
+	const lifetime = promptCacheLifetime(options.model);
 	return {
 		policy: {
-			maxBackgroundWait: modelWait ?? baseWait,
+			maxBackgroundWait: lifetime === undefined ? baseWait : backgroundWaitForLifetime(lifetime, readCacheWarming(agentDir)),
 			maxCrashRecoveries: resolveKey("maxCrashRecoveries", files, "an integer 0 or greater", isCrashRecoveries, warnings),
 		},
 		warnings,
