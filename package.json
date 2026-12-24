@@ -25,7 +25,8 @@
     "LICENSE"
   ],
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./policy": "./src/policy.ts"
   },
   "pi": {
     "extensions": [
