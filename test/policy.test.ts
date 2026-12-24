@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { crashRecoveryDecision, readBackgroundWorkPolicy } from "../src/policy";
+import { backgroundWaitForLifetime, crashRecoveryDecision, promptCacheLifetime, readBackgroundWorkPolicy } from "../src/policy";
 
 let root: string;
 let cwd: string;
@@ -106,6 +106,45 @@ describe("readBackgroundWorkPolicy", () => {
 		expect(readBackgroundWorkPolicy({ cwd, agentDir }).policy.maxBackgroundWait).toBe(30);
 		writeUser(JSON.stringify({ maxBackgroundWait: 12 }));
 		expect(readBackgroundWorkPolicy({ cwd, agentDir }).policy.maxBackgroundWait).toBe(12);
+	});
+});
+
+describe("prompt-cache lifetime", () => {
+	const opus = { promptCache: { short: 300, long: 3600 } };
+
+	it("reads the lifetime from pi's model data, in minutes, for the retention tier in use", () => {
+		vi.stubEnv("PI_CACHE_RETENTION", "");
+		expect(promptCacheLifetime(opus)).toBe(5);
+		expect(promptCacheLifetime({})).toBeUndefined();
+		expect(promptCacheLifetime(undefined)).toBeUndefined();
+		expect(promptCacheLifetime({ promptCache: { short: 0 } })).toBeUndefined();
+		vi.stubEnv("PI_CACHE_RETENTION", "long");
+		expect(promptCacheLifetime(opus)).toBe(60);
+		expect(promptCacheLifetime({ promptCache: { short: 300 } })).toBeUndefined();
+	});
+
+	it("multiplies the lifetime by the refreshes pi sends while idle", () => {
+		expect(backgroundWaitForLifetime(5)).toBe(30);
+		expect(backgroundWaitForLifetime(10)).toBe(30);
+		expect(backgroundWaitForLifetime(30)).toBe(30);
+	});
+
+	it("ends before the cache does when pi sends no idle refresh", () => {
+		expect(backgroundWaitForLifetime(60)).toBe(54);
+		expect(backgroundWaitForLifetime(5, "off")).toBe(4.5);
+		expect(backgroundWaitForLifetime(5, "streaming")).toBe(4.5);
+	});
+
+	it("calculates maxBackgroundWait for a model with a lifetime and keeps the file's value for the others", () => {
+		vi.stubEnv("PI_CACHE_RETENTION", "");
+		writeUser(JSON.stringify({ maxBackgroundWait: 12 }));
+		const wait = (model?: { promptCache?: { short?: number } }) => readBackgroundWorkPolicy({ cwd, agentDir, model }).policy.maxBackgroundWait;
+		expect(wait(opus)).toBe(30);
+		expect(wait({})).toBe(12);
+		expect(wait()).toBe(12);
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ cacheWarming: "off" }));
+		expect(wait(opus)).toBe(4.5);
+		expect(wait()).toBe(12);
 	});
 });
 
