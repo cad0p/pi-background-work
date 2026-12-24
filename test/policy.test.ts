@@ -107,6 +107,54 @@ describe("readBackgroundWorkPolicy", () => {
 		writeUser(JSON.stringify({ maxBackgroundWait: 12 }));
 		expect(readBackgroundWorkPolicy({ cwd, agentDir }).policy.maxBackgroundWait).toBe(12);
 	});
+
+	it("lets a model's entry beat the base value, and leaves other models and calls without a model alone", () => {
+		writeUser(JSON.stringify({ maxBackgroundWait: 20, modelOverrides: { "openai/gpt-6-luna": { maxBackgroundWait: 28 } } }));
+		const wait = (model?: string) => readBackgroundWorkPolicy({ cwd, agentDir, model }).policy.maxBackgroundWait;
+		expect(wait("openai/gpt-6-luna")).toBe(28);
+		expect(wait("openai/other")).toBe(20);
+		expect(wait()).toBe(20);
+	});
+
+	it("merges model entries per model, project over user, and a user entry beats the project's base", () => {
+		writeUser(JSON.stringify({ modelOverrides: { "a/x": { maxBackgroundWait: 3 }, "a/y": { maxBackgroundWait: 4 } } }));
+		writeProject(JSON.stringify({ maxBackgroundWait: 50, modelOverrides: { "a/x": { maxBackgroundWait: 6 } } }));
+		const wait = (model: string) => readBackgroundWorkPolicy({ cwd, agentDir, model }).policy.maxBackgroundWait;
+		expect(wait("a/x")).toBe(6);
+		expect(wait("a/y")).toBe(4);
+		expect(wait("a/z")).toBe(50);
+	});
+
+	it("gives an alias provider the base provider's entry unless it has its own", () => {
+		writeUser(
+			JSON.stringify({ modelOverrides: { "anthropic/m": { maxBackgroundWait: 9 }, "anthropic-3/m": { maxBackgroundWait: 11 } } }),
+		);
+		const aliasProviders = new Map([
+			["anthropic-2", "anthropic"],
+			["anthropic-3", "anthropic"],
+		]);
+		const wait = (model: string) => readBackgroundWorkPolicy({ cwd, agentDir, model, aliasProviders }).policy.maxBackgroundWait;
+		expect(wait("anthropic-2/m")).toBe(9);
+		expect(wait("anthropic-3/m")).toBe(11);
+		expect(readBackgroundWorkPolicy({ cwd, agentDir, model: "anthropic-2/m" }).policy.maxBackgroundWait).toBe(30);
+	});
+
+	it("reports unusable model entries and falls back to the next file or the base value", () => {
+		writeUser(JSON.stringify({ maxBackgroundWait: 8, modelOverrides: { "a/x": { maxBackgroundWait: 5 }, "a/y": 7, "a/z": {} } }));
+		writeProject(JSON.stringify({ modelOverrides: { "a/x": { maxBackgroundWait: 0 } } }));
+		const x = readBackgroundWorkPolicy({ cwd, agentDir, model: "a/x" });
+		expect(x.policy.maxBackgroundWait).toBe(5);
+		expect(x.warnings).toEqual([
+			expect.stringMatching(/^Ignoring modelOverrides\["a\/x"\]\.maxBackgroundWait in .*project.*: must be a finite number greater than 0\.$/),
+			expect.stringMatching(/^Ignoring modelOverrides\["a\/y"\] in .*agent.*: must be an object\.$/),
+		]);
+		expect(readBackgroundWorkPolicy({ cwd, agentDir, model: "a/y" }).policy.maxBackgroundWait).toBe(8);
+		writeUser(JSON.stringify({ modelOverrides: [] }));
+		expect(readBackgroundWorkPolicy({ cwd, agentDir, model: "a/z" })).toMatchObject({
+			policy: { maxBackgroundWait: 30 },
+			warnings: [expect.any(String), expect.stringMatching(/modelOverrides in .*keyed by "provider\/modelId"/)],
+		});
+	});
 });
 
 describe("crashRecoveryDecision", () => {
