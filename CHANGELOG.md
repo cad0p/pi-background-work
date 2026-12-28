@@ -16,6 +16,10 @@ All notable changes to this project will be documented in this file.
 
 - *(package)* Ship CHANGELOG.md so Pi shows Extension Updates (closes #13)
 
+### 💼 Other
+
+- Add the pi-package keyword so the extension is listed (closes #18)
+
 
 ## [0.0.2] - 2026-10-29
 
