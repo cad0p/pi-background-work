@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 ### 🚀 Features
 
 - *(policy)* MaxBackgroundWait from the model's prompt-cache lifetime (closes #16)
+- *(policy)* The policy reads its files through the caller, when the caller says how (closes #20)
 
 ### 🐛 Bug Fixes
 
