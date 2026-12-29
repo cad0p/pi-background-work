@@ -22,12 +22,12 @@ export function nextReportRound({ capMs, due }: ReportRound, now: number): Repor
 	return { capMs, due: due + capMs > now ? due + capMs : now + capMs };
 }
 
-/** The agent is asked for its report two minutes before the round ends. */
+/** When the agent is asked for its report: two minutes before the round ends, or half the cap when the cap is under three minutes. */
 export function reportAskAt({ capMs, due }: ReportRound): number {
 	return due - (capMs >= FULL_LEAD_CAP_MS ? 2 * MINUTE : capMs / 2);
 }
 
-/** How long after the question the agent's tool is cut when no report came: one minute before the round ends. */
+/** How long after the question the agent's tool is cut when no report came: one minute, or a quarter of the cap when the cap is under three minutes. */
 export function reportCutDelay(capMs: number): number {
 	return capMs >= FULL_LEAD_CAP_MS ? MINUTE : capMs / 4;
 }
