@@ -56,6 +56,27 @@ describe("readBackgroundWorkPolicy", () => {
 		expect(result.warnings).toEqual([expect.stringMatching(/^Ignoring maxBackgroundWait in .*: must be a finite number greater than 0\.$/)]);
 	});
 
+	it("reads every file through the caller's reader, and nothing from the disk", () => {
+		writeProject(JSON.stringify({ maxBackgroundWait: 10 }));
+		const files: Record<string, string> = {
+			[join(agentDir, "background-work.json")]: JSON.stringify({ maxBackgroundWait: 7 }),
+			[join(agentDir, "settings.json")]: JSON.stringify({ cacheWarming: "off" }),
+		};
+		const readFile = (path: string) => files[path] ?? null;
+		const wait = (model?: { promptCache: { short: number } }) => readBackgroundWorkPolicy({ cwd, agentDir, model, readFile }).policy.maxBackgroundWait;
+		expect(wait()).toBe(7);
+		expect(wait({ promptCache: { short: 300 } })).toBe(4.5);
+	});
+
+	it("ignores a file the caller's reader fails on, with a warning", () => {
+		const readFile = () => {
+			throw new Error("no answer");
+		};
+		const result = readBackgroundWorkPolicy({ cwd, agentDir, readFile });
+		expect(result.policy).toEqual({ maxBackgroundWait: 30, maxCrashRecoveries: 1 });
+		expect(result.warnings).toEqual([expect.stringMatching(/: no answer$/), expect.stringMatching(/: no answer$/)]);
+	});
+
 	it("ignores invalid JSON with one warning and keeps the defaults", () => {
 		writeUser("{not json");
 		const result = readBackgroundWorkPolicy({ cwd, agentDir });
