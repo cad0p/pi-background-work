@@ -132,6 +132,14 @@ An idle rewind (pi-tree-navigator) must run while the provider still has the pro
 
 `readBackgroundWorkPolicy({ cwd, model })` does both, with `cacheWarming` from `<agentDir>/settings.json`. It assumes that pi sends every refresh; pi skips one that does not pay for itself.
 
+## Report rounds
+
+An agent that keeps working is asked for a report once per `maxBackgroundWait`, and the tool it runs is cut when none came. `@cad0p/pi-background-work/report-rounds` has the times, in milliseconds; sending, cutting and the timers are the host's.
+
+- `firstReportRound(capMs, from)` and `nextReportRound(round, now)` return `{ capMs, due }`. A next round that would already be over lasts a whole cap from `now`.
+- `reportAskAt(round)`: two minutes before `due`, or half the cap when the cap is under three minutes.
+- `reportCutDelay(capMs)`: how long after the question the tool is cut. One minute, or a quarter of the cap when the cap is under three minutes.
+
 ## Crash recovery
 
 ```ts
