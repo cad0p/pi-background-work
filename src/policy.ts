@@ -32,7 +32,11 @@ export interface BackgroundWorkPolicyOptions {
 	agentDir?: string;
 	/** The session's model, for example `ctx.model`. */
 	model?: PromptCacheModel;
+	/** The text of a file, or null when there is none. A host that doesn't keep the user's files on its own disk passes its own reader. */
+	readFile?: PolicyFileReader;
 }
+
+export type PolicyFileReader = (path: string) => string | null;
 
 export interface CrashRecoveryDecision {
 	triggerTurn: boolean;
@@ -60,11 +64,16 @@ function agentDirectory(): string {
 	return envDir === "~" || envDir.startsWith("~/") ? join(homedir(), envDir.slice(1)) : envDir;
 }
 
-function readPolicyFile(path: string, warnings: string[]): Record<string, unknown> {
-	if (!existsSync(path)) return {};
+function readFromDisk(path: string): string | null {
+	return existsSync(path) ? readFileSync(path, "utf-8") : null;
+}
+
+function readPolicyFile(path: string, readFile: PolicyFileReader, warnings: string[]): Record<string, unknown> {
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(readFileSync(path, "utf-8"));
+		const text = readFile(path);
+		if (text === null) return {};
+		parsed = JSON.parse(text);
 	} catch (error) {
 		warnings.push(`Ignoring ${path}: ${error instanceof Error ? error.message : String(error)}`);
 		return {};
@@ -129,8 +138,8 @@ export function backgroundWaitForLifetime(lifetime: number, cacheWarming: CacheW
 }
 
 /** pi's `cacheWarming`, a user-only setting. pi itself reports a broken settings file. */
-function readCacheWarming(agentDir: string): CacheWarmingMode {
-	const value = readPolicyFile(join(agentDir, SETTINGS_FILE), []).cacheWarming;
+function readCacheWarming(agentDir: string, readFile: PolicyFileReader): CacheWarmingMode {
+	const value = readPolicyFile(join(agentDir, SETTINGS_FILE), readFile, []).cacheWarming;
 	return value === "off" || value === "streaming" ? value : "idle";
 }
 
@@ -138,14 +147,15 @@ function readCacheWarming(agentDir: string): CacheWarmingMode {
 export function readBackgroundWorkPolicy(options: BackgroundWorkPolicyOptions): BackgroundWorkPolicyResult {
 	const warnings: string[] = [];
 	const agentDir = options.agentDir ?? agentDirectory();
+	const readFile = options.readFile ?? readFromDisk;
 	const files = [join(options.cwd, ".pi", POLICY_FILE), join(agentDir, POLICY_FILE)].map(
-		(path): PolicyFile => ({ path, values: readPolicyFile(path, warnings) }),
+		(path): PolicyFile => ({ path, values: readPolicyFile(path, readFile, warnings) }),
 	);
 	const baseWait = resolveKey("maxBackgroundWait", files, "a finite number greater than 0", isBackgroundWait, warnings);
 	const lifetime = promptCacheLifetime(options.model);
 	return {
 		policy: {
-			maxBackgroundWait: lifetime === undefined ? baseWait : backgroundWaitForLifetime(lifetime, readCacheWarming(agentDir)),
+			maxBackgroundWait: lifetime === undefined ? baseWait : backgroundWaitForLifetime(lifetime, readCacheWarming(agentDir, readFile)),
 			maxCrashRecoveries: resolveKey("maxCrashRecoveries", files, "an integer 0 or greater", isCrashRecoveries, warnings),
 		},
 		warnings,

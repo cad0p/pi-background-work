@@ -105,7 +105,7 @@ Key items by `sessionKey(sm)`, which returns the session uuid. Upstream consumer
 
 ## Policy
 
-`readBackgroundWorkPolicy({ cwd, agentDir?, model? })` returns `{ policy, warnings }`. Each file is a JSON object:
+`readBackgroundWorkPolicy({ cwd, agentDir?, model?, readFile? })` returns `{ policy, warnings }`. Each file is a JSON object:
 
 ```json
 { "maxBackgroundWait": 30, "maxCrashRecoveries": 1 }
@@ -114,7 +114,7 @@ Key items by `sessionKey(sm)`, which returns the session uuid. Upstream consumer
 - `maxBackgroundWait`: minutes, a finite number greater than 0. Default `30`. It applies when the caller passes no `model`, or a model without a known prompt-cache lifetime. For the others it is calculated, see below.
 - `maxCrashRecoveries`: an integer 0 or greater. Default `1`.
 
-Files are read in this order: `<cwd>/.pi/background-work.json` (project), then `<agentDir>/background-work.json`. `agentDir` is `PI_CODING_AGENT_DIR` when set, otherwise `~/.pi/agent`. A `PI_CODING_AGENT_DIR` of `~` or starting with `~/` is expanded to the home directory. Other forms are not expanded: `~\` on Windows and `file://` URLs, which pi's own path normalization handles. Per key, the first valid value wins: project, then user, then default. Invalid JSON or an invalid value is ignored and reported in `warnings`. Nothing throws. Files are read on every call, so edits apply without a restart.
+Files are read in this order: `<cwd>/.pi/background-work.json` (project), then `<agentDir>/background-work.json`. `agentDir` is `PI_CODING_AGENT_DIR` when set, otherwise `~/.pi/agent`. A `PI_CODING_AGENT_DIR` of `~` or starting with `~/` is expanded to the home directory. Other forms are not expanded: `~\` on Windows and `file://` URLs, which pi's own path normalization handles. Per key, the first valid value wins: project, then user, then default. Invalid JSON or an invalid value is ignored and reported in `warnings`. Nothing throws. Files are read on every call, so edits apply without a restart. A host that doesn't keep the user's files on its own disk passes `readFile(path)`, which returns the text, or `null` when there is no such file.
 
 ### The wait follows the model's prompt cache
 
