@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [calver-released]
+
+<!-- USER-EDITABLE SECTION START -->
+<!-- Add your curated release notes here. -->
+<!-- USER-EDITABLE SECTION END -->
+
+### 🚀 Features
+
+- *(policy)* MaxBackgroundWait from the model's prompt-cache lifetime (closes #16)
+- *(policy)* The policy reads its files through the caller, when the caller says how (closes #20)
+
+### 🐛 Bug Fixes
+
+- *(package)* Ship CHANGELOG.md so Pi shows Extension Updates (closes #13)
+
+### 💼 Other
+
+- Add the pi-package keyword so the extension is listed (closes #18)
+
+
 ## [0.0.2] - 2026-10-29
 
 <!-- USER-EDITABLE SECTION START -->
